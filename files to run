@@ -1,0 +1,21 @@
+# Run the Python script
+python3 Python/PySample.py
+
+# Run the JavaScript script
+node Js/JsSample.js
+# hello, bye, help, exit
+
+# Run the Lua script
+lua Lua/LuaSample.lua
+
+
+
+# Run the Python script
+python3 Python/PySampleOut.py
+
+# Run the JavaScript script
+node Js/JsSampleOut.js
+# hello, bye, help, exit
+
+# Run the Lua script
+lua Lua/LuaSampleOut.lua
