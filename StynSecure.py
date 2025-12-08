@@ -332,7 +332,7 @@ def obfuscate_javascript(code: str, options: dict) -> str:
     if options.get("mangle"):
         # protect common regex flags and our helper names from being renamed
         js_whitelist = {STRING_CALL_NAME("javascript"), "_styn_strings", "base64Decode", "atob", "btoa",
-                        "g", "i", "m", "s", "u", "y", "require", "process"}
+                        "g", "i", "m", "s", "u", "y", "require", "process", "input", "output"}
         if SLIMIT_AVAILABLE:
             try:
                 # slimit's mangle is preferred; fallback to our regex mangle if it fails
