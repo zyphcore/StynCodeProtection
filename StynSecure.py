@@ -436,21 +436,283 @@ def obfuscate_python(code: str, options: dict) -> str:
 
 
 def obfuscate_lua(code: str, options: dict) -> str:
+    
+    lua_keywords = set([
+    "and","break","do","else","elseif","end","false","for","function","goto","if","in","local",
+    "nil","not","or","repeat","return","then","true","until","while"
+    ])
+
+    def _lua_tokenize(code):
+        tokens = []
+        i = 0
+        n = len(code)
+        while i < n:
+            c = code[i]
+            if c in ' \t\r\n':
+                j = i
+                while j < n and code[j] in ' \t\r\n':
+                    j += 1
+                tokens.append(code[i:j])
+                i = j
+                continue
+            if c == '-' and i+1 < n and code[i+1] == '-':
+                j = i+2
+                if j < n and code[j] == '[':
+                    m = re.match(r'\[=*\[', code[j:])
+                    if m:
+                        eqs = m.group(0)
+                        j += len(eqs)
+                        endpat = r'\]' + ('=' * (len(eqs)-2)) + r'\]'
+                        k = code.find(endpat, j)
+                        if k == -1:
+                            k = n
+                        else:
+                            k += len(endpat)
+                        tokens.append(code[i:k])
+                        i = k
+                        continue
+                k = code.find('\n', j)
+                if k == -1:
+                    k = n
+                else:
+                    k += 1
+                tokens.append(code[i:k])
+                i = k
+                continue
+            if c in ('"', "'"):
+                q = c
+                j = i+1
+                esc = False
+                while j < n:
+                    if esc:
+                        esc = False
+                        j += 1
+                        continue
+                    ch = code[j]
+                    if ch == '\\':
+                        esc = True
+                        j += 1
+                        continue
+                    if ch == q:
+                        j += 1
+                        break
+                    j += 1
+                tokens.append(code[i:j])
+                i = j
+                continue
+            if c == '[':
+                m = re.match(r'\[=*\[', code[i:])
+                if m:
+                    eqs = m.group(0)
+                    j = i + len(eqs)
+                    endpat = r'\]' + ('=' * (len(eqs)-2)) + r'\]'
+                    k = code.find(endpat, j)
+                    if k == -1:
+                        k = n
+                    else:
+                        k += len(endpat)
+                    tokens.append(code[i:k])
+                    i = k
+                    continue
+            idm = re.match(r'[A-Za-z_][A-Za-z0-9_]*', code[i:])
+            if idm:
+                tokens.append(idm.group(0))
+                i += len(idm.group(0))
+                continue
+            num = re.match(r'\d+(\.\d+)?', code[i:])
+            if num:
+                tokens.append(num.group(0))
+                i += len(num.group(0))
+                continue
+            tokens.append(c)
+            i += 1
+        return tokens
+
+    def _lua_rejoin_tokens(tokens):
+        out = []
+        prev = ""
+        for t in tokens:
+            if prev and re.match(r'[A-Za-z_0-9]', prev[-1:]) and re.match(r'[A-Za-z_0-9]', t[:1]):
+                out.append(" ")
+            out.append(t)
+            prev = t
+        return "".join(out)
+
+    def _lua_strip_comments_and_whitespace(tokens, aggressive=False):
+        out = []
+        i = 0
+        n = len(tokens)
+        while i < n:
+            t = tokens[i]
+            if t.startswith('--'):
+                i += 1
+                continue
+            if not aggressive:
+                out.append(t)
+                i += 1
+                continue
+            if t.strip() == "":
+                i += 1
+                continue
+            out.append(t)
+            i += 1
+        return out
+
+    def _lua_find_string_content(tok):
+        if len(tok) >= 2 and tok[0] in ("'", '"') and tok[-1] == tok[0]:
+            body = tok[1:-1]
+            quote = tok[0]
+            return body, quote
+        if tok.startswith('['):
+            return tok, None
+        return None, None
+
+    def _lua_encode_string_base64(s):
+        b = s.encode("utf-8")
+        return base64.b64encode(b).decode("ascii")
+
+    def _lua_obfuscate_strings(tokens, use_base64=True):
+        out = []
+        idx = 0
+        for t in tokens:
+            body, quote = _lua_find_string_content(t)
+            if body is None:
+                out.append(t)
+                continue
+            if quote is None:
+                out.append(t)
+                continue
+            
+            enc = _lua_encode_string_base64(body) if use_base64 else body
+            var = "__s" + str(idx)
+            idx += 1
+            if use_base64:
+                out.append('(_styn_decode("' + enc + '"))')
+            else:
+                out.append('"' + enc + '"')
+        return out
+
+    def _lua_generate_decoder_chunk():
+        return textwrap.dedent("""
+            local b='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+            local function _styn_decode(data)
+                data = string.gsub(data, '[^'..b..'=]', '')
+                local bytes = {}
+                local len = #data
+                local i = 1
+                while i <= len do
+                    local a = string.find(b, string.sub(data, i, i)) or 0; i = i + 1
+                    local b2 = string.find(b, string.sub(data, i, i)) or 0; i = i + 1
+                    local c = string.find(b, string.sub(data, i, i)) or 0; i = i + 1
+                    local d = string.find(b, string.sub(data, i, i)) or 0; i = i + 1
+                    local n = (a-1)*262144 + (b2-1)*4096 + (c-1)*64 + (d-1)
+                    local x1 = math.floor(n / 65536) % 256
+                    local x2 = math.floor(n / 256) % 256
+                    local x3 = n % 256
+                    if a > 0 and b2 > 0 then table.insert(bytes, string.char(x1)) end
+                    if c > 0 and c ~= 65 then table.insert(bytes, string.char(x2)) end
+                    if d > 0 and d ~= 65 then table.insert(bytes, string.char(x3)) end
+                end
+                return table.concat(bytes)
+            end
+        """)
+
+    def _lua_generate_random_name(minlen=6, maxlen=12):
+        l = random.randint(minlen, maxlen)
+        return "_" + "".join(random.choice(string.ascii_letters) for _ in range(l))
+
+    def _lua_obfuscate_identifiers(tokens, preserve_globals=None):
+        if preserve_globals is None:
+            preserve_globals = set()
+        never_rename = {
+            "print", "io", "write", "read",
+            "table", "insert", "remove",
+            "ipairs", "pairs",
+            "_styn_decode"
+        }
+        mapping = {}
+        out = []
+        prev = None
+        for t in tokens:
+            if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', t):
+                if t in lua_keywords or t in preserve_globals or t in never_rename:
+                    out.append(t)
+                    prev = t
+                    continue
+                if prev == ".":
+                    out.append(t)
+                    prev = t
+                    continue
+                if t not in mapping:
+                    mapping[t] = _lua_generate_random_name()
+                out.append(mapping[t])
+            else:
+                out.append(t)
+            prev = t
+        return out, mapping
+
+    def _lua_insert_unused_functions(code, count=3, depth=3):
+        parts = []
+        name_chars = string.ascii_letters
+        for i in range(count):
+            fname = "_f" + "".join(random.choice(name_chars) for _ in range(8))
+            body = "local function " + fname + "()\n"
+            for d in range(depth):
+                var = "_v" + str(d)
+                body += "local " + var + " = " + str(random.randint(0,9999)) + "\n"
+            body += "end\n"
+            parts.append(body)
+        return "\n".join(parts) + "\n" + code
+
+    def _lua_minify(code):
+        code = re.sub(r'--\[(=*)\[(.*?)\]\1\]', '', code, flags=re.S)
+        code = re.sub(r'--.*', '', code)
+        code = re.sub(r'\s+', ' ', code)
+        code = re.sub(r'\s*([{}()\[\]=<>~\+\-\*\/\^%:,;])\s*', r'\1', code)
+        return code
+
+    def _lua_collect_globals(code):
+        names = set()
+        for m in re.finditer(r'([A-Za-z_][A-Za-z0-9_]*)', code):
+            names.add(m.group(1))
+        keep = set([
+            'require','pairs','ipairs','math','string','table','os','coroutine','io','type','tostring','tonumber',
+            'print','next','setmetatable','getmetatable','rawget','rawset','pcall','xpcall'
+        ])
+        return keep
+
+    def _lua_smart_preserve_names(code):
+        preserve = _lua_collect_globals(code)
+        preserve |= lua_keywords
+        return preserve
+    
+    tokens = _lua_tokenize(code)
+    
     if options.get("minify"):
-        code = minify_code(code, "lua")
+        tokens = _lua_strip_comments_and_whitespace(tokens, aggressive=True)
 
     if options.get("string_extraction"):
-        code, _ = extract_and_encode_strings(code, "lua")
+        tokens = _lua_obfuscate_strings(tokens)
 
     if options.get("mangle"):
-        code, _ = mangle_identifiers_regex(code, "lua")
+        preserve = _lua_smart_preserve_names(code)
+        tokens, mapping = _lua_obfuscate_identifiers(tokens, preserve_globals=preserve)
+
+    output = _lua_rejoin_tokens(tokens)
 
     if options.get("dead_code"):
-        code += "\nfunction _styn_dead()\n  local a=0\n  a=a+1\n  return a\nend\n"
+        output = _lua_insert_unused_functions(output)
+
+    if options.get("minify"):
+        output = _lua_minify(output)
+
+    if options.get("string_extraction"):
+        decoder = _lua_generate_decoder_chunk()
+        output = decoder + output
 
     if options.get("control_flow"):
-        b64 = base64.b64encode(code.encode("utf-8")).decode("ascii")
-        wrapper = textwrap.dedent(f"""\
+        b64 = base64.b64encode(output.encode("utf-8")).decode("ascii")
+        wrapper = textwrap.dedent(f"""
         local b='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
         local function b64decode(data)
             data = string.gsub(data, '[^'..b..'=]', '')
@@ -476,9 +738,9 @@ def obfuscate_lua(code: str, options: dict) -> str:
         local ok, f = pcall(loadstring, _styn_code)
         if ok and f then pcall(f) else print('StynSecure runtime error: could not load code') end
         """)
-        code = wrapper
+        output = wrapper
 
-    return code
+    return output
 
 # --- Tool 2: Custom Encoder/Decoder ---
 def generate_alphabet(size=64):
