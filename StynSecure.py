@@ -124,6 +124,11 @@ def mangle_identifiers_regex(code: str, language: str, whitelist=set()) -> Tuple
     code_wo_strings = string_pattern.sub(_string_replacer, code)
 
     def replacer(match):
+        # Check if the match is preceded by a dot.
+        # This is a simple heuristic to avoid renaming properties of objects.
+        if match.start() > 0 and code_wo_strings[match.start() - 1] == '.':
+            return match.group(0)
+
         name = match.group(1)
         return rename_map.get(name, name)
 
