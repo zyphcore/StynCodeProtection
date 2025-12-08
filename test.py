@@ -59,10 +59,15 @@ class TestStynSecure(unittest.TestCase):
         """Helper to execute obfuscated JavaScript code using Node.js."""
         try:
             process = subprocess.run(
-                ["node", "-e", code], capture_output=True, text=True, check=True
+                ["node", "-e", code],
+                capture_output=True,
+                text=True,
+                check=True,
+                input="exit\n",
+                timeout=10,
             )
             return process.returncode == 0
-        except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired) as e:
             print(f"Obfuscated JavaScript code failed to execute: {e}")
             if hasattr(e, 'stderr'):
                 print(e.stderr)
