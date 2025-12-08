@@ -207,57 +207,6 @@ def extract_and_encode_strings(code: str, language: str) -> Tuple[str, Dict[int,
     mapping = {i: s for i, s in enumerate(strings)}
     return full, mapping
 
-    """
-    Extract plain string literals (NOT f-strings or strings containing '{') and
-    replace them with runtime decoder calls like `_styn_decode(0)`.
-    Returns (new_code_with_helper_prepended, mapping_of_index_to_original_string).
-    """
-    strings = []
-
-    # capture optional prefix (r, b, f, u, combinations), capture the quote token and the body
-    string_pattern = re.compile(
-        r'(?P<prefix>[rRbBuUfF]{,2}?)(?P<quote>"""|\'\'\'|"|\')(?P<body>.*?)(?P=quote)',
-        flags=re.DOTALL
-    )
-
-    def repl(m):
-        prefix = (m.group('prefix') or '')
-        quote = m.group('quote')
-        body = m.group('body')
-
-        full_match = m.group(0)
-
-        # If it's an f-string (prefix contains 'f') OR if it has braces (likely contains expressions),
-        # don't extract it — leave it untouched.
-        if 'f' in prefix.lower() or '{' in body:
-            return full_match
-
-        # For bytes literals (b'...') we skip extracting to avoid changing semantics
-        if 'b' in prefix.lower():
-            return full_match
-
-        # register the raw body (no outer quotes)
-        idx = len(strings)
-        strings.append(body)
-
-        # For Python and other languages we will replace the literal with a call to the runtime decoder.
-        call = f"{STRING_CALL_NAME(language)}({idx})"
-
-        # Replace the original quoted literal with a plain function call that returns a string.
-        # This is safe because the decoder returns str (for Python/JS). No remaining quotes or prefixes.
-        return call
-
-    code_wo = string_pattern.sub(repl, code)
-
-    # Build encoded list of extracted strings (base64)
-    encoded_list = [base64.b64encode(s.encode('utf-8')).decode('ascii') for s in strings]
-
-    # Prepend the helper runtime decoder that knows how to decode _styn_strings
-    helper = build_string_decoder_helper(encoded_list, language)
-
-    full = helper + ("\n" + code_wo if helper else code_wo)
-    mapping = {i: s for i, s in enumerate(strings)}
-    return full, mapping
 
 def STRING_CALL_NAME(language: str) -> str:
     return "_styn_decode"
@@ -485,61 +434,6 @@ def obfuscate_python(code: str, options: dict) -> str:
         code = minify_code(code, "python")
     return code
 
-    class Renamer(ast.NodeTransformer):
-        def __init__(self):
-            self.map = {}
-            super().__init__()
-        def _new(self, name):
-            if name in PY_KEYWORDS or name.startswith("__"):
-                return name
-            if name not in self.map:
-                self.map[name] = random_ident(8)
-            return self.map[name]
-        def visit_FunctionDef(self, node):
-            node.name = self._new(node.name)
-            self.generic_visit(node)
-            return node
-        def visit_ClassDef(self, node):
-            node.name = self._new(node.name)
-            self.generic_visit(node)
-            return node
-        def visit_Name(self, node):
-            if isinstance(node.ctx, ast.Store) or isinstance(node.ctx, ast.Load):
-                node.id = self.map.get(node.id, node.id)
-            return node
-
-    if options.get("mangle"):
-        try:
-            ren = Renamer()
-            tree = ren.visit(tree)
-            ast.fix_missing_locations(tree)
-            if ASTOR_AVAILABLE:
-                code = astor.to_source(tree)
-            else:
-                if hasattr(ast, 'unparse'):
-                    code = ast.unparse(tree)
-                else:
-                    code, _ = mangle_identifiers_regex(code, "python")
-        except Exception:
-            code, _ = mangle_identifiers_regex(code, "python")
-    if options.get("string_extraction"):
-        code, _ = extract_and_encode_strings(code, "python")
-    if options.get("dead_code"):
-        code += "\n\ndef _styn_dead():\n    a=0\n    a+=1\n    return a\n"
-    if options.get("control_flow"):
-        # Previously we emitted a per-line exec loop which broke indentation at runtime.
-        # Emit a single base64-encoded exec wrapper so the whole block executes with intact structure.
-        if code.strip():
-            b64 = base64.b64encode(code.encode('utf-8')).decode('ascii')
-            wrapper = textwrap.dedent(f"""\
-            import base64
-            _styn_code = base64.b64decode('{b64}').decode('utf-8')
-            exec(_styn_code, globals())
-            """)
-            code = wrapper
-    if options.get("minify"):
-        code = minify_code(code, "python")
-    return code
 
 def obfuscate_lua(code: str, options: dict) -> str:
     if options.get("minify"):
