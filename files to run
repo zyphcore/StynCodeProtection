@@ -18,4 +18,4 @@ node Js/JsSampleOut.js
 # hello, bye, help, exit
 
 # Run the Lua script
-lua Lua/LuaSampleOut.lua
+lua Lua/LuaSampleOut.lua4
